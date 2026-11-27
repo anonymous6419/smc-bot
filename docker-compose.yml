@@ -1,0 +1,45 @@
+services:
+  mt5:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.mt5
+    container_name: mt5-terminal
+    restart: unless-stopped
+    security_opt:
+      - seccomp:unconfined
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    env_file:
+      - .env
+    ports:
+      - "3000:3000"   # Browser VNC UI (http://localhost:3000)
+      - "8000:8000"   # Open-source MT5 EA HTTP Bridge port
+    environment:
+      - CUSTOM_USER=${MT5_VNC_USER:-admin}
+      - PASSWORD=${MT5_VNC_PASSWORD:-admin123}
+    volumes:
+      - mt5_config:/config
+      - ./docker/ea_bridge_server.py:/Metatrader/ea_bridge_server.py:ro
+      - ./docker/SMCBridgeEA.mq5:/Metatrader/SMCBridgeEA.mq5:ro
+      - ./docker/mt5_start.sh:/Metatrader/start.sh:ro
+
+  smc-bot:
+    build: .
+    container_name: smc-xauusd-bot
+    restart: unless-stopped
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    depends_on:
+      - mt5
+    env_file:
+      - .env
+    environment:
+      - REMOTE_BRIDGE_URL=http://mt5:8000
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./output:/app/output
+
+volumes:
+  mt5_config:

@@ -1,0 +1,7 @@
+# Linux / Cloud Bot dependencies (NO MetaTrader5 desktop installation required)
+numpy>=1.26.0
+pandas>=2.2.0
+PyYAML>=6.0.1
+python-dotenv>=1.0.1
+matplotlib>=3.8.0
+tzdata>=2024.1

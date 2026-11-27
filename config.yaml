@@ -1,0 +1,138 @@
+# XAUUSD Smart Money Concepts (SMC) & Timezone Liquidity Bot Configuration
+
+symbol: "XAUUSD"
+magic_number: 20261126
+poll_interval_seconds: 15
+
+timeframes:
+  htf_bias: "H1"         # Macro directional bias & major liquidity pools
+  htf_structure: "M15"   # Intermediate structure, OB/FVG & dealing range
+  ltf_entry: "M5"        # Entry confirmation (CHoCH/BOS + FVG/OB retest)
+  ltf_micro: "M1"        # Optional micro confirmation / sniper entry
+
+smc:
+  swing_lookback_htf: 3          # Pivot bars left/right on H1/M15
+  swing_lookback_ltf: 2          # Pivot bars left/right on M5/M1
+  fvg_min_gap_points: 0.30       # Minimum FVG size in price units ($0.30 on Gold)
+  ob_displacement_atr_mult: 1.2  # Impulse candle body/range relative to ATR(14)
+  require_discount_premium: true # Buy only in discount (<50%), sell only in premium (>50%)
+  max_ob_age_bars: 80
+  max_fvg_age_bars: 60
+  eq_level_tolerance_points: 0.80 # Tolerance to group Equal Highs/Lows on XAUUSD
+
+timezone_liquidity:
+  market_timezone: "America/New_York" # Reference ICT/SMC institutional timezone
+  broker_utc_offset_hours: 0          # Used for CSV/offline data if timestamps are naive
+  asian_range:
+    start: "20:00"
+    end: "00:00"
+  killzones:
+    london:
+      enabled: true
+      start: "02:00"
+      end: "05:00"
+    ny_am:
+      enabled: true
+      start: "07:00"
+      end: "10:00"
+    ny_pm:
+      enabled: true
+      start: "13:30"
+      end: "16:00"
+  sweep_lookback_bars: 24        # Lookback on LTF to match a liquidity sweep before LTF CHoCH
+  require_killzone_for_entry: true
+
+risk:
+  risk_per_trade_pct: 1.0        # % of account equity risked per trade
+  tp_mode: "liquidity"           # "liquidity" (opposing pool within [min_rr, max_tp_rr]) or "fixed_rr" (exact 1:default_tp_rr)
+  min_rr: 2.0                    # Minimum Reward:Risk ratio (1:2)
+  default_tp_rr: 3.0             # Default/fixed Target R:R (1:3)
+  max_tp_rr: 4.0                 # Max Target R:R when targeting liquidity pools
+  sl_atr_buffer_mult: 0.35       # Extra SL cushion beyond swept swing / OB using ATR(14)
+  min_sl_points: 1.50            # Minimum SL distance on XAUUSD ($1.50)
+  max_sl_points: 15.00           # Maximum SL distance on XAUUSD ($15.00)
+  max_spread_points: 0.60        # Skip trade if spread exceeds $0.60
+  max_open_trades: 1             # Max concurrent positions on symbol
+  max_daily_loss_pct: 3.0        # Daily drawdown circuit breaker (%)
+  breakeven_trigger_rr: 1.2      # Move SL to entry + tiny buffer once price hits 1.2R
+  breakeven_offset_points: 0.15
+  trailing_start_rr: 2.0         # Trail SL behind recent LTF swings after 2.0R
+  min_account_equity: 0.0        # Trade any positive equity ($0 - $500 uses 0.01 lot)
+  small_account_threshold_usd: 500.0
+  small_account_fixed_lot: 0.01  # Lock Gold lot size to 0.01 when equity < $500
+  small_account_max_risk_pct: 0.0 # Optional % cap for <$500 (0 = disabled; uses 0.01 lot + max_sl_points)
+  small_account_max_trades_per_day: 3
+  small_account_bonus_max_trades: 4 # Allow 4th trade only on high-probability setup without losing today's profit
+  small_account_high_prob_threshold: 0.75
+  protect_daily_profit: true
+
+execution:
+  mode: "paper"                  # "paper" (dry-run), "live" (local MT5), "remote" (HTTP bridge), or "mt5linux" (Docker Wine+MT5)
+  paper_initial_balance: 10000.0
+  paper_slippage_points: 0.10
+  deviation_points: 30           # MT5 slippage deviation in broker points
+  comment_prefix: "SMC_XAU"
+
+remote_bridge:
+  url: "http://127.0.0.1:8000"   # Overridden by REMOTE_BRIDGE_URL in .env
+  timeout_seconds: 10
+
+mt5_linux:
+  host: "127.0.0.1"              # Use "mt5" inside docker compose, or "127.0.0.1" from host Python
+  port: 8001
+
+news:
+  enabled: true
+  block_high_impact_news: true   # Pause new entries around ForexFactory Red-Folder USD events (CPI/NFP/FOMC/Fed)
+  include_fed_speeches: true     # Also treat Fed/FOMC/Powell USD speeches on ForexFactory as high-impact
+  require_news_alignment: false  # If true, requires RSS Gold sentiment to match trade bias
+  currencies: ["USD", "XAU"]
+  alert_before_minutes: 120      # Send advance Telegram warning 2h before Red-Folder USD news
+  blackout_before_minutes: 30
+  blackout_after_minutes: 20
+  sentiment_threshold: 0.20
+  cache_ttl_seconds: 900
+  cache_dir: "output/cache"
+  calendar_json_url: "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+  rss_feeds:
+    - name: "FXStreet"
+      url: "https://www.fxstreet.com/rss/news"
+    - name: "InvestingGold"
+      url: "https://www.investing.com/rss/news_14.rss"
+    - name: "FedPress"
+      url: "https://www.federalreserve.gov/feeds/press_all.xml"
+    - name: "YahooGold"
+      url: "https://feeds.finance.yahoo.com/rss/2.0/headline?s=GC=F&region=US&lang=en-US"
+
+telegram:
+  enabled: true
+  notify_on_news: true
+  notify_on_trade_open: true
+  notify_on_trade_close: true
+  notify_on_sl_modify: true
+  send_chart_on_trade: true
+  min_news_alert_score: 0.25
+
+reporting:
+  enabled: true
+  history_path: "output/trade_history.jsonl"
+  state_path: "output/report_state.json"
+  weekly_report_enabled: true
+  monthly_report_enabled: true
+
+indicators:
+  enabled: true
+  use_ema: false
+  use_rsi: false
+  use_volume: true
+  ema_fast: 20
+  ema_mid: 50
+  ema_slow: 200
+  rsi_period: 14
+  rsi_overbought: 75.0
+  rsi_oversold: 25.0
+  avoid_rsi_extremes: false
+  volume_ma_period: 20
+  volume_spike_mult: 1.4
+  require_ema_alignment: false
+  require_volume_confirmation: false

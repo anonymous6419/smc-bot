@@ -1,0 +1,11 @@
+FROM gmag11/metatrader5_vnc:latest
+
+# Upgrade Wine to 11.10 staging so MetaTrader 5 (2026 builds) launches without the anti-debugger false-positive
+RUN curl -fsSL https://dl.winehq.org/wine-builds/winehq.key -o /etc/apt/keyrings/winehq-archive.key \
+    && apt-get update -qq \
+    && apt-get install -y --allow-downgrades -qq \
+        winehq-staging=11.10~bookworm-1 \
+        wine-staging=11.10~bookworm-1 \
+        wine-staging-amd64=11.10~bookworm-1 \
+        wine-staging-i386=11.10~bookworm-1 \
+    && rm -rf /var/lib/apt/lists/*
