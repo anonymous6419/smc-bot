@@ -275,7 +275,7 @@ class TelegramNotifier:
 
         msg = (
             f"<b>TRADE EXECUTED: {pos.side.value} {pos.symbol}</b>\n"
-            f"Ticket: <code>{pos.ticket}</code> | Lots: <code>{pos.volume:.2f}</code>\n"
+            f"Strategy: <code>{signal.strategy_name}</code> | Ticket: <code>{pos.ticket}</code> | Lots: <code>{pos.volume:.2f}</code>\n"
             f"Entry: <code>{pos.open_price:.2f}</code>\n"
             f"Stop Loss: <code>{pos.stop_loss:.2f}</code>\n"
             f"Take Profit: <code>{pos.take_profit:.2f}</code>\n"
@@ -309,7 +309,7 @@ class TelegramNotifier:
         }.get(trade.exit_reason, f"CLOSED ({trade.exit_reason})")
         msg = (
             f"<b>{outcome_label}: {trade.symbol}</b>\n"
-            f"Ticket: <code>{trade.ticket}</code> ({trade.side.value} {trade.volume:.2f} lot)\n"
+            f"Strategy: <code>{trade.strategy}</code> | Ticket: <code>{trade.ticket}</code> ({trade.side.value} {trade.volume:.2f} lot)\n"
             f"Entry: <code>{trade.open_price:.2f}</code> -> Exit: <code>{trade.close_price:.2f}</code>\n"
             f"PnL: <b>${trade.pnl:+.2f}</b> | R:R Realized: <b>{trade.rr_realized:+.2f}R</b>"
         )
@@ -319,6 +319,13 @@ class TelegramNotifier:
         if not self.is_configured:
             return False
         date_rng = format_report_date_range(report)
+        strat_lines = ""
+        if report.by_strategy:
+            parts = [
+                f"• <code>{k}</code>: {v['trades']}T | {v['win_rate_pct']:.1f}% | ${v['net_pnl_usd']:+.2f}"
+                for k, v in report.by_strategy.items()
+            ]
+            strat_lines = "\n<b>By Strategy:</b>\n" + "\n".join(parts)
         msg = (
             f"<b>{report.period_type} PERFORMANCE REPORT</b>\n"
             f"Period: <code>{report.period_label}</code> (<code>{date_rng}</code>)\n"
@@ -328,6 +335,7 @@ class TelegramNotifier:
             f"Net PnL: <b>${report.net_pnl_usd:+.2f}</b> | "
             f"Profit Factor: <code>{report.profit_factor:.2f}</code> | Avg R:R: <code>{report.avg_rr:+.2f}R</code>\n"
             f"Best: <code>${report.best_trade_usd:+.2f}</code> | Worst: <code>${report.worst_trade_usd:+.2f}</code>"
+            f"{strat_lines}"
         )
         return self.send_message(msg)
 

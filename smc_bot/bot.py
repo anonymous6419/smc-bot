@@ -16,7 +16,7 @@ from smc_bot.news_feed import OpenSourceNewsProvider
 from smc_bot.notifier import TelegramNotifier
 from smc_bot.reporting import TradePerformanceTracker, format_report_text, list_period_reports
 from smc_bot.risk_manager import RiskManager
-from smc_bot.strategy import EvaluationSnapshot, SMCLiquidityStrategy
+from smc_bot.strategy import EvaluationSnapshot, StrategyRouter
 from smc_bot.visualizer import render_chart_understanding
 
 logger = logging.getLogger("smc_bot")
@@ -31,13 +31,14 @@ class TradingBot:
         broker: Optional[BrokerClient] = None,
         news_provider: Optional[OpenSourceNewsProvider] = None,
         notifier: Optional[TelegramNotifier] = None,
+        strategy_mode: Optional[str] = None,
     ) -> None:
         self.cfg = cfg
         self.broker: BrokerClient = broker or self._build_broker(cfg)
         self.news_provider = news_provider or OpenSourceNewsProvider(cfg.news)
         seen_news_path = Path(cfg.reporting.state_path).parent / "seen_news_state.json"
         self.notifier = notifier or TelegramNotifier(cfg.telegram, seen_state_path=seen_news_path)
-        self.strategy = SMCLiquidityStrategy(cfg)
+        self.strategy = StrategyRouter(cfg, strategy_mode=strategy_mode)
         self.risk = RiskManager(cfg.risk)
         self.tracker = TradePerformanceTracker(
             history_path=cfg.reporting.history_path,
@@ -50,6 +51,7 @@ class TradingBot:
         self._day_start_equity = 0.0
         self._trades_today = 0
         self._tracked_positions: dict[int, Position] = {}
+        self._ticket_strategy: dict[int, str] = {}
 
     def _load_kill_switch(self) -> bool:
         if not self._kill_switch_path.exists():
@@ -86,7 +88,8 @@ class TradingBot:
                 state_lbl = "PAUSED (KILL SWITCH)" if self._killed else "ACTIVE"
                 self.notifier.send_message(
                     f"<b>BOT STATUS: {state_lbl}</b>\n"
-                    f"Symbol: <code>{self.cfg.symbol}</code> | Equity: <code>${equity:.2f}</code>\n"
+                    f"Symbol: <code>{self.cfg.symbol}</code> | Strategy: <code>{self.strategy.mode}</code>\n"
+                    f"Equity: <code>${equity:.2f}</code> | "
                     f"Open Positions: <code>{open_count}</code> | Trades Today: <code>{self._trades_today}</code>"
                 )
             elif cmd == "/weekly_report":
@@ -97,6 +100,15 @@ class TradingBot:
                 trades = self.tracker.load_closed_trades()
                 reps = list_period_reports(trades, "MONTHLY", count=6)
                 self.notifier.notify_report_list("MONTHLY", reps)
+
+    @staticmethod
+    def _infer_strategy_from_comment(comment: str) -> str:
+        upper = (comment or "").upper()
+        if "TREND_PULLBACK" in upper:
+            return "TREND_PULLBACK"
+        if "BREAKOUT" in upper:
+            return "BREAKOUT"
+        return "SMC"
 
     @staticmethod
     def _build_broker(cfg: BotConfig) -> BrokerClient:
@@ -163,6 +175,7 @@ class TradingBot:
             m1_df=m1_df.iloc[:-1] if m1_df is not None and len(m1_df) > 30 else m1_df,
             current_spread_points=spread,
             news_context=news_ctx,
+            account_equity=equity,
         )
 
         # Detect any tracked positions that just hit SL / TP / BE or closed
@@ -173,8 +186,13 @@ class TradingBot:
             if ticket not in open_by_ticket:
                 closed_trade = self.broker.get_closed_trade_for_position(prev_pos)
                 if closed_trade is not None:
+                    closed_trade.strategy = self._ticket_strategy.pop(
+                        ticket,
+                        self._infer_strategy_from_comment(prev_pos.comment),
+                    )
                     logger.info(
-                        "TRADE CLOSED (%s): ticket=%s PnL=$%+.2f (%.2fR)",
+                        "TRADE CLOSED [%s] (%s): ticket=%s PnL=$%+.2f (%.2fR)",
+                        closed_trade.strategy,
                         closed_trade.exit_reason,
                         closed_trade.ticket,
                         closed_trade.pnl,
@@ -245,15 +263,17 @@ class TradingBot:
                         sl=sig.stop_loss,
                         tp=sig.take_profit,
                         magic=self.cfg.magic_number,
-                        comment=f"{self.cfg.execution.comment_prefix}_{sig.entry_zone_type}",
+                        comment=f"{self.cfg.execution.comment_prefix}_{sig.strategy_name}_{sig.entry_zone_type}",
                     )
                     self._tracked_positions[pos.ticket] = pos
+                    self._ticket_strategy[pos.ticket] = sig.strategy_name
                     self._trades_today += 1
                     risk_usd = est_risk_usd or round(equity * (self.cfg.risk.risk_per_trade_pct / 100.0), 2)
                     reward_usd = round(risk_usd * sig.rr_ratio, 2)
                     actual_risk_pct = round((risk_usd / equity) * 100.0, 2) if equity > 0 else self.cfg.risk.risk_per_trade_pct
                     logger.info(
-                        "ORDER EXECUTED: ticket=%s %s %.2f lots @ %.2f | SL=%.2f TP=%.2f (1:%.2f, prob=%.0f%%)",
+                        "ORDER EXECUTED [%s]: ticket=%s %s %.2f lots @ %.2f | SL=%.2f TP=%.2f (1:%.2f, prob=%.0f%%)",
+                        sig.strategy_name,
                         pos.ticket,
                         pos.side.value,
                         pos.volume,

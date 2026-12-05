@@ -165,9 +165,10 @@ class TradeSignal:
     htf_bias: Bias
     sweep: Optional[LiquiditySweep]
     ltf_structure: Optional[StructureEvent]
-    entry_zone_type: str  # "OB", "FVG", "OB+FVG"
+    entry_zone_type: str  # "OB", "FVG", "OB+FVG", "ASIAN_BREAKOUT", "EMA_PULLBACK"
     reason: str
     win_probability: float = 0.65
+    strategy_name: str = "SMC"
 
 
 @dataclass(slots=True)
@@ -219,3 +220,4 @@ class ClosedTrade:
     exit_reason: str  # "TP", "SL", "BE", "TRAIL_SL", "EOD", "MANUAL"
     killzone: str = ""
     reason: str = ""
+    strategy: str = "SMC"

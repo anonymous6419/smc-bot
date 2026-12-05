@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Optional
@@ -29,6 +29,7 @@ class PerformanceReport:
     avg_rr: float
     best_trade_usd: float
     worst_trade_usd: float
+    by_strategy: dict[str, dict] = field(default_factory=dict)
 
 
 def _ensure_utc(dt: datetime) -> datetime:
@@ -52,6 +53,7 @@ def _trade_to_dict(t: ClosedTrade) -> dict:
         "pnl": t.pnl,
         "rr_realized": t.rr_realized,
         "exit_reason": t.exit_reason,
+        "strategy": t.strategy,
     }
 
 
@@ -70,6 +72,7 @@ def _dict_to_trade(d: dict) -> ClosedTrade:
         pnl=float(d["pnl"]),
         rr_realized=float(d.get("rr_realized", 0.0)),
         exit_reason=str(d.get("exit_reason", "CLOSED")),
+        strategy=str(d.get("strategy", "SMC")),
     )
 
 
@@ -100,6 +103,19 @@ def summarize_trades(
     best = round(max((t.pnl for t in items), default=0.0), 2)
     worst = round(min((t.pnl for t in items), default=0.0), 2)
 
+    grouped: dict[str, list[ClosedTrade]] = {}
+    for t in items:
+        grouped.setdefault(t.strategy or "SMC", []).append(t)
+    by_strategy: dict[str, dict] = {}
+    for s_name, s_items in grouped.items():
+        sw = sum(1 for t in s_items if t.pnl > 0.0)
+        by_strategy[s_name] = {
+            "trades": len(s_items),
+            "wins": sw,
+            "win_rate_pct": round((sw / len(s_items)) * 100.0, 2) if s_items else 0.0,
+            "net_pnl_usd": round(sum(t.pnl for t in s_items), 2),
+        }
+
     return PerformanceReport(
         period_type=period_type.upper(),
         period_label=period_label,
@@ -117,6 +133,7 @@ def summarize_trades(
         avg_rr=avg_rr,
         best_trade_usd=best,
         worst_trade_usd=worst,
+        by_strategy=by_strategy,
     )
 
 
@@ -202,13 +219,20 @@ def list_period_reports(
 def format_report_text(report: PerformanceReport) -> str:
     """Plain-text summary of a weekly or monthly performance report."""
     date_rng = format_report_date_range(report)
-    return (
-        f"{report.period_type} REPORT ({report.period_label} | {date_rng})\n"
-        f"Total Trades: {report.total_trades} | Wins: {report.wins} | Losses: {report.losses} | BE: {report.breakevens}\n"
-        f"Win Ratio: {report.win_rate_pct:.2f}%\n"
-        f"Net PnL: ${report.net_pnl_usd:+.2f} | Profit Factor: {report.profit_factor:.2f} | Avg R:R: {report.avg_rr:+.2f}R\n"
-        f"Best Trade: ${report.best_trade_usd:+.2f} | Worst Trade: ${report.worst_trade_usd:+.2f}"
-    )
+    lines = [
+        f"{report.period_type} REPORT ({report.period_label} | {date_rng})",
+        f"Total Trades: {report.total_trades} | Wins: {report.wins} | Losses: {report.losses} | BE: {report.breakevens}",
+        f"Win Ratio: {report.win_rate_pct:.2f}%",
+        f"Net PnL: ${report.net_pnl_usd:+.2f} | Profit Factor: {report.profit_factor:.2f} | Avg R:R: {report.avg_rr:+.2f}R",
+        f"Best Trade: ${report.best_trade_usd:+.2f} | Worst Trade: ${report.worst_trade_usd:+.2f}",
+    ]
+    if report.by_strategy:
+        lines.append("By Strategy:")
+        for s_name, stats in report.by_strategy.items():
+            lines.append(
+                f"  - {s_name}: Trades={stats['trades']} | Win={stats['win_rate_pct']:.1f}% | PnL=${stats['net_pnl_usd']:+.2f}"
+            )
+    return "\n".join(lines)
 
 
 class TradePerformanceTracker:

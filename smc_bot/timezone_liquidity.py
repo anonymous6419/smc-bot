@@ -216,6 +216,12 @@ def extract_swing_and_equal_pools(
     return pools
 
 
+def _to_naive_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
 def detect_liquidity_sweeps(
     df: pd.DataFrame,
     pools: list[LiquidityPool],
@@ -236,11 +242,10 @@ def detect_liquidity_sweeps(
     sweeps: list[LiquiditySweep] = []
 
     for pool in pools:
-        # Compare using naive timestamps cleanly if needed
-        pool_t = pool.created_time.replace(tzinfo=None) if pool.created_time.tzinfo else pool.created_time
+        pool_t = _to_naive_utc(pool.created_time)
         for i in range(start_idx, n):
             bar_t = times[i].to_pydatetime() if hasattr(times[i], "to_pydatetime") else times[i]
-            bar_t_cmp = bar_t.replace(tzinfo=None) if bar_t.tzinfo else bar_t
+            bar_t_cmp = _to_naive_utc(bar_t)
             if bar_t_cmp <= pool_t:
                 continue
 

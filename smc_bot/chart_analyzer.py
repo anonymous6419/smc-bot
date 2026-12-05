@@ -310,7 +310,7 @@ def detect_order_blocks(
 
 
 def compute_dealing_range(swings: list[SwingPoint], bias: Bias) -> Optional[DealingRange]:
-    """Compute current Premium/Discount dealing range from latest major swing high and low."""
+    """Compute current Premium/Discount dealing range from latest valid swing high and low."""
     highs = [s for s in swings if s.kind == "HIGH"]
     lows = [s for s in swings if s.kind == "LOW"]
     if not highs or not lows:
@@ -318,7 +318,18 @@ def compute_dealing_range(swings: list[SwingPoint], bias: Bias) -> Optional[Deal
     latest_high = highs[-1].price
     latest_low = lows[-1].price
     if latest_high <= latest_low:
-        return None
+        # Walk back through recent swings to find the most recent valid high > low range
+        found_pair: Optional[tuple[float, float]] = None
+        for h in reversed(highs[-5:]):
+            for l in reversed(lows[-5:]):
+                if h.price > l.price:
+                    found_pair = (h.price, l.price)
+                    break
+            if found_pair is not None:
+                break
+        if found_pair is None:
+            return None
+        latest_high, latest_low = found_pair
     return DealingRange(
         high=latest_high,
         low=latest_low,

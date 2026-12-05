@@ -53,8 +53,10 @@ def test_fixed_rr_target_1_to_3() -> None:
     assert tp_sell == 2635.0  # 1:3 exact
 
 
-def test_telegram_alerts_for_news_trade_open_and_tp_hit() -> None:
+def test_telegram_alerts_for_news_trade_open_and_tp_hit(tmp_path) -> None:
     cfg = BotConfig()
+    cfg.reporting.history_path = str(tmp_path / "trade_history.jsonl")
+    cfg.reporting.state_path = str(tmp_path / "report_state.json")
     cfg.telegram = TelegramConfig(
         enabled=True,
         bot_token="dummy-token",

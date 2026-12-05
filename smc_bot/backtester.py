@@ -14,7 +14,7 @@ from smc_bot.config import BotConfig
 from smc_bot.models import ClosedTrade
 from smc_bot.mt5_client import PaperBrokerClient
 from smc_bot.risk_manager import RiskManager
-from smc_bot.strategy import EvaluationSnapshot, SMCLiquidityStrategy
+from smc_bot.strategy import EvaluationSnapshot, StrategyRouter
 from smc_bot.timezone_liquidity import get_active_killzone
 
 
@@ -37,6 +37,8 @@ class BacktestReport:
     last_signal_m5_window: Optional[pd.DataFrame] = None
     bars_evaluated: int = 0
     decision_counts: dict[str, int] = field(default_factory=dict)
+    strategy_mode: str = "all"
+    strategy_breakdown: dict[str, dict] = field(default_factory=dict)
 
 
 def resample_ohlc(df_m5: pd.DataFrame, rule: str) -> pd.DataFrame:
@@ -93,7 +95,7 @@ def generate_synthetic_xauusd_m5(days: int = 10, seed: int = 42) -> pd.DataFrame
         macro_dir = 1.0 if day_cycle in (0, 1) else -1.0
 
         # Asian session (20:00 - 00:00 NY): tight range consolidation
-        if ny_hour >= 20 or ny_hour < 0:
+        if ny_hour >= 20:
             drift = 0.0
             vol = 0.55
         # London Killzone (02:00 - 05:00 NY): early sweep opposite macro_dir, then reversal displacement
@@ -151,11 +153,34 @@ def generate_synthetic_xauusd_m5(days: int = 10, seed: int = 42) -> pd.DataFrame
     return pd.DataFrame(rows)
 
 
+def _build_strategy_breakdown(trades: list[ClosedTrade]) -> dict[str, dict]:
+    grouped: dict[str, list[ClosedTrade]] = {}
+    for t in trades:
+        grouped.setdefault(t.strategy or "SMC", []).append(t)
+    breakdown: dict[str, dict] = {}
+    for name, items in grouped.items():
+        w = sum(1 for t in items if t.pnl > 0)
+        l = sum(1 for t in items if t.pnl < 0)
+        gp = sum(t.pnl for t in items if t.pnl > 0)
+        gl = abs(sum(t.pnl for t in items if t.pnl < 0))
+        pf = round(gp / gl, 2) if gl > 0 else (99.9 if gp > 0 else 0.0)
+        breakdown[name] = {
+            "trades": len(items),
+            "wins": w,
+            "losses": l,
+            "win_rate_pct": round((w / len(items)) * 100.0, 2) if items else 0.0,
+            "net_pnl": round(sum(t.pnl for t in items), 2),
+            "profit_factor": pf,
+        }
+    return breakdown
+
+
 def run_backtest(
     cfg: BotConfig,
     m5_df: pd.DataFrame,
     h1_df: Optional[pd.DataFrame] = None,
     m15_df: Optional[pd.DataFrame] = None,
+    strategy_mode: Optional[str] = None,
 ) -> BacktestReport:
     """Walk forward bar-by-bar on M5 without lookahead bias."""
     m5_work = m5_df.sort_values("time").reset_index(drop=True)
@@ -176,13 +201,15 @@ def run_backtest(
         slippage_points=cfg.execution.paper_slippage_points,
     )
     risk = RiskManager(cfg.risk)
-    strategy = SMCLiquidityStrategy(cfg)
+    strategy = StrategyRouter(cfg, strategy_mode=strategy_mode)
 
     warmup = min(288, max(50, len(m5_work) // 4))  # Wait enough bars for HTF/Asian range while supporting shorter N-bar backtests
     peak_equity = broker.balance
     max_dd_pct = 0.0
     current_day = None
     day_start_equity = broker.balance
+    trades_today = 0
+    ticket_strategy: dict[int, str] = {}
 
     last_snap: Optional[EvaluationSnapshot] = None
     last_sig_snap: Optional[EvaluationSnapshot] = None
@@ -201,12 +228,15 @@ def run_backtest(
         if current_day != bar_day:
             current_day = bar_day
             day_start_equity = broker.get_account_equity()
+            trades_today = 0
 
         kz = get_active_killzone(bar_time, cfg.timezone_liquidity)
 
         # 1. Process open positions against intrabar High/Low
         broker.set_market_state(bid=float(bar["close"]), now=bar_time)
-        broker.process_bar(float(bar["high"]), float(bar["low"]), bar_time, killzone=kz)
+        closed_now = broker.process_bar(float(bar["high"]), float(bar["low"]), bar_time, killzone=kz)
+        for ct in closed_now:
+            ct.strategy = ticket_strategy.pop(ct.ticket, "SMC")
 
         # Track drawdown
         eq = broker.get_account_equity()
@@ -235,10 +265,13 @@ def run_backtest(
             m15_df=m15_slice,
             m5_df=m5_slice,
             current_spread_points=broker.spread_points,
+            account_equity=eq,
         )
         last_snap = snap
         bars_evaluated += 1
-        decision_counter["SIGNAL" if snap.signal is not None else snap.decision_reason] += 1
+        decision_counter[
+            f"SIGNAL:{snap.signal.strategy_name}" if snap.signal is not None else snap.decision_reason
+        ] += 1
 
         # 2. Manage open positions (Break-even & trailing stop)
         if open_pos:
@@ -249,27 +282,33 @@ def run_backtest(
                     new_sl, new_tp, _ = upd
                     broker.modify_position(pos.ticket, new_sl, new_tp)
 
-        # 3. Open new trade if signal fired and risk passes
+        # 3. Open new trade if signal fired and risk passes (parity with TradingBot.step_once)
         if snap.signal is not None:
+            sig = snap.signal
+            sl_dist = abs(sig.entry_price - sig.stop_loss)
+            lots = risk.calculate_lot_size(eq, sl_dist, broker.spec)
+            est_risk_usd = risk.estimate_trade_risk_usd(sl_dist, lots, broker.spec)
             can_trade, _ = risk.can_open_trade(
                 equity=eq,
                 day_start_equity=day_start_equity,
                 open_positions=open_pos,
                 spread_points=broker.spread_points,
+                trades_today=trades_today,
+                win_probability=sig.win_probability,
+                estimated_risk_usd=est_risk_usd,
             )
             if can_trade:
-                sig = snap.signal
-                sl_dist = abs(sig.entry_price - sig.stop_loss)
-                lots = risk.calculate_lot_size(eq, sl_dist, broker.spec)
-                broker.open_order(
+                pos = broker.open_order(
                     symbol=cfg.symbol,
                     side=sig.side,
                     volume=lots,
                     sl=sig.stop_loss,
                     tp=sig.take_profit,
                     magic=cfg.magic_number,
-                    comment=f"{cfg.execution.comment_prefix}_{sig.entry_zone_type}",
+                    comment=f"{cfg.execution.comment_prefix}_{sig.strategy_name}_{sig.entry_zone_type}",
                 )
+                ticket_strategy[pos.ticket] = sig.strategy_name
+                trades_today += 1
                 last_sig_snap = snap
                 last_sig_m5 = m5_slice.copy()
 
@@ -302,4 +341,21 @@ def run_backtest(
         last_signal_m5_window=last_sig_m5,
         bars_evaluated=bars_evaluated,
         decision_counts=dict(decision_counter.most_common(10)),
+        strategy_mode=strategy.mode,
+        strategy_breakdown=_build_strategy_breakdown(trades),
     )
+
+
+def compare_strategies(
+    cfg: BotConfig,
+    m5_df: pd.DataFrame,
+    h1_df: Optional[pd.DataFrame] = None,
+    m15_df: Optional[pd.DataFrame] = None,
+    modes: Optional[list[str]] = None,
+) -> dict[str, BacktestReport]:
+    """Run identical walk-forward backtests across each strategy mode for direct comparison."""
+    target_modes = modes or list(StrategyRouter.VALID_MODES)
+    return {
+        mode: run_backtest(cfg, m5_df=m5_df, h1_df=h1_df, m15_df=m15_df, strategy_mode=mode)
+        for mode in target_modes
+    }

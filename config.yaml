@@ -68,7 +68,7 @@ risk:
 
 execution:
   mode: "paper"                  # "paper" (dry-run), "live" (local MT5), "remote" (HTTP bridge), or "mt5linux" (Docker Wine+MT5)
-  paper_initial_balance: 10000.0
+  paper_initial_balance: 200.0
   paper_slippage_points: 0.10
   deviation_points: 30           # MT5 slippage deviation in broker points
   comment_prefix: "SMC_XAU"
@@ -136,3 +136,31 @@ indicators:
   volume_spike_mult: 1.4
   require_ema_alignment: false
   require_volume_confirmation: false
+
+strategy:
+  mode: "smc" # Pure SMC Liquidity only ("smc", "breakout", "trend_pullback", or "all")
+  small_account_mode: "smc" # Auto-use only "smc" when equity < small_account_threshold_usd ($500)
+  selection_mode: "priority" # "best_score" or "priority"
+  priority: ["smc", "trend_pullback", "breakout"]
+  breakout:
+    enabled: false
+    min_asian_range_atr_mult: 0.6
+    max_asian_range_points: 35.0
+    min_body_atr_mult: 0.45
+    max_extension_atr_mult: 2.0
+    min_adx: 16.0
+    require_volume_spike: false
+    require_htf_alignment: true
+    allowed_killzones: ["london", "ny_am"]
+  trend_pullback:
+    enabled: false
+    min_adx: 20.0
+    pullback_atr_tolerance: 0.45
+    rsi_buy_min: 40.0
+    rsi_buy_max: 68.0
+    rsi_sell_min: 32.0
+    rsi_sell_max: 60.0
+    min_close_strength: 0.55
+    require_htf_alignment: true
+    require_killzone: true
+    allowed_killzones: ["ny_am", "ny_pm"]

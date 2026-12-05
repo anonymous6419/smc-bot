@@ -12,7 +12,12 @@ A modular Python trading bot built for **Gold (`XAUUSD`)** and **MetaTrader 5** 
    - Maps **Asian Range High/Low** (`20:00–00:00 NY`), **Previous Day High/Low (PDH/PDL)**, **Equal Highs/Lows (EQH/EQL)**, and **Swing Pools**.
    - Restricts entries to institutional **Killzones** (London `02:00–05:00`, NY AM `07:00–10:00`, NY PM `13:30–16:00` NY time).
    - Detects wick **Liquidity Sweeps** & reclaims prior to LTF CHoCH/BOS.
-3. **Risk & Trade Management (`smc_bot/risk_manager.py`)**
+3. **Everyday Complementary Strategies & Multi-Strategy Router (`smc_bot/strategy.py`)**
+   - **SMC Liquidity (`smc`)**: Sweep + LTF BOS/CHoCH + OB/FVG reversal setups.
+   - **Asian Session Breakout (`breakout`)**: Daily London/NY AM range expansion breakouts out of Asian High/Low with ATR body displacement, ADX trend strength, and HTF alignment.
+   - **EMA Trend Pullback (`trend_pullback`)**: Intraday EMA(20/50) value-zone pullbacks aligned with HTF trend, ADX, and RSI continuation band.
+   - **Router (`strategy.mode: "all"`)**: Evaluates enabled strategies together and selects the highest-scoring setup (`best_score` or `priority`), or run any single strategy via `--strategy`.
+4. **Risk & Trade Management (`smc_bot/risk_manager.py`)**
    - Exact XAUUSD lot sizing based on account equity and `risk_per_trade_pct`.
    - Structural Stop Loss placed beyond the swept swing / OB extreme + ATR cushion.
    - Take Profit targeted at the nearest opposing unswept liquidity pool (`>= min_rr`), with automatic **Break-Even** and **Swing Trailing Stop** management.
@@ -54,6 +59,8 @@ python main.py test-telegram
 
 # Run walk-forward backtest (synthetic, CSV, or MT5 history)
 python main.py backtest --source synthetic --days 14
+python main.py backtest --source synthetic --days 14 --compare
+python main.py backtest --source synthetic --days 14 --strategy breakout
 python main.py backtest --source csv --csv path\to\XAUUSD_M5.csv
 python main.py backtest --source mt5 --bars 4000
 

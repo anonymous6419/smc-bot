@@ -187,6 +187,44 @@ class MT5Credentials:
 
 
 @dataclass
+class BreakoutStrategyConfig:
+    enabled: bool = True
+    min_asian_range_atr_mult: float = 0.6
+    max_asian_range_points: float = 35.0
+    min_body_atr_mult: float = 0.45
+    max_extension_atr_mult: float = 2.0
+    min_adx: float = 16.0
+    require_volume_spike: bool = False
+    require_htf_alignment: bool = True
+    allowed_killzones: list[str] = field(default_factory=lambda: ["london", "ny_am"])
+
+
+@dataclass
+class TrendPullbackStrategyConfig:
+    enabled: bool = True
+    min_adx: float = 20.0
+    pullback_atr_tolerance: float = 0.45
+    rsi_buy_min: float = 40.0
+    rsi_buy_max: float = 68.0
+    rsi_sell_min: float = 32.0
+    rsi_sell_max: float = 60.0
+    min_close_strength: float = 0.55
+    require_htf_alignment: bool = True
+    require_killzone: bool = True
+    allowed_killzones: list[str] = field(default_factory=lambda: ["ny_am", "ny_pm"])
+
+
+@dataclass
+class StrategyRouterConfig:
+    mode: str = "all"  # "smc", "breakout", "trend_pullback", or "all"
+    small_account_mode: str = "smc"  # Auto-switch below small_account_threshold_usd ("" to disable)
+    selection_mode: str = "priority"  # "best_score" or "priority"
+    priority: list[str] = field(default_factory=lambda: ["smc", "trend_pullback", "breakout"])
+    breakout: BreakoutStrategyConfig = field(default_factory=BreakoutStrategyConfig)
+    trend_pullback: TrendPullbackStrategyConfig = field(default_factory=TrendPullbackStrategyConfig)
+
+
+@dataclass
 class BotConfig:
     symbol: str = "XAUUSD"
     magic_number: int = 20261126
@@ -203,6 +241,7 @@ class BotConfig:
     mt5: MT5Credentials = field(default_factory=MT5Credentials)
     reporting: ReportingConfig = field(default_factory=ReportingConfig)
     indicators: IndicatorsConfig = field(default_factory=IndicatorsConfig)
+    strategy: StrategyRouterConfig = field(default_factory=StrategyRouterConfig)
 
 
 def load_config(config_path: str | Path = "config.yaml", env_path: str | Path = ".env") -> BotConfig:
@@ -332,6 +371,46 @@ def load_config(config_path: str | Path = "config.yaml", env_path: str | Path = 
         require_volume_confirmation=bool(ind_raw.get("require_volume_confirmation", False)),
     )
 
+    strat_raw = raw.get("strategy", {})
+    brk_raw = strat_raw.get("breakout", {})
+    tp_raw = strat_raw.get("trend_pullback", {})
+    strat_cfg = StrategyRouterConfig(
+        mode=str(os.getenv("STRATEGY_MODE", strat_raw.get("mode", "all"))).strip().lower(),
+        small_account_mode=str(strat_raw.get("small_account_mode", "smc")).strip().lower(),
+        selection_mode=str(strat_raw.get("selection_mode", "priority")).strip().lower(),
+        priority=[str(x).strip().lower() for x in (strat_raw.get("priority") or ["smc", "trend_pullback", "breakout"])],
+        breakout=BreakoutStrategyConfig(
+            enabled=bool(brk_raw.get("enabled", True)),
+            min_asian_range_atr_mult=float(brk_raw.get("min_asian_range_atr_mult", 0.6)),
+            max_asian_range_points=float(brk_raw.get("max_asian_range_points", 35.0)),
+            min_body_atr_mult=float(brk_raw.get("min_body_atr_mult", 0.45)),
+            max_extension_atr_mult=float(brk_raw.get("max_extension_atr_mult", 2.0)),
+            min_adx=float(brk_raw.get("min_adx", 16.0)),
+            require_volume_spike=bool(brk_raw.get("require_volume_spike", False)),
+            require_htf_alignment=bool(brk_raw.get("require_htf_alignment", True)),
+            allowed_killzones=[
+                str(x).strip().lower()
+                for x in (brk_raw.get("allowed_killzones") or ["london", "ny_am"])
+            ],
+        ),
+        trend_pullback=TrendPullbackStrategyConfig(
+            enabled=bool(tp_raw.get("enabled", True)),
+            min_adx=float(tp_raw.get("min_adx", 20.0)),
+            pullback_atr_tolerance=float(tp_raw.get("pullback_atr_tolerance", 0.45)),
+            rsi_buy_min=float(tp_raw.get("rsi_buy_min", 40.0)),
+            rsi_buy_max=float(tp_raw.get("rsi_buy_max", 68.0)),
+            rsi_sell_min=float(tp_raw.get("rsi_sell_min", 32.0)),
+            rsi_sell_max=float(tp_raw.get("rsi_sell_max", 60.0)),
+            min_close_strength=float(tp_raw.get("min_close_strength", 0.55)),
+            require_htf_alignment=bool(tp_raw.get("require_htf_alignment", True)),
+            require_killzone=bool(tp_raw.get("require_killzone", True)),
+            allowed_killzones=[
+                str(x).strip().lower()
+                for x in (tp_raw.get("allowed_killzones") or ["ny_am", "ny_pm"])
+            ],
+        ),
+    )
+
     symbol_env = os.getenv("SYMBOL", "").strip()
     return BotConfig(
         symbol=symbol_env or str(raw.get("symbol", "XAUUSD")),
@@ -357,4 +436,5 @@ def load_config(config_path: str | Path = "config.yaml", env_path: str | Path = 
         mt5=mt5_creds,
         reporting=rep_cfg,
         indicators=ind_cfg,
+        strategy=strat_cfg,
     )

@@ -22,8 +22,12 @@ fi
 if [ ! -e "$MT5_EXE" ]; then
     echo "[2/4] Downloading and installing MetaTrader 5..."
     curl -fsSL --retry 8 --retry-delay 3 --retry-all-errors -o /tmp/mt5setup.exe "$MT5_URL"
-    wine /tmp/mt5setup.exe /auto
+    wine /tmp/mt5setup.exe /auto || true
     rm -f /tmp/mt5setup.exe
+    if [ ! -e "$MT5_EXE" ]; then
+        echo "ERROR: MetaTrader 5 installation failed ($MT5_EXE not found)."
+        exit 1
+    fi
 fi
 
 # Start Linux Python EA HTTP Bridge in background (no Wine Python needed)

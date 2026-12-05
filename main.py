@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 
 from smc_bot.backtester import (
+    compare_strategies,
     generate_synthetic_xauusd_m5,
     load_csv_rates,
     resample_ohlc,
@@ -19,7 +20,7 @@ from smc_bot.mt5_client import MT5Client, MT5LinuxClient, PaperBrokerClient, Rem
 from smc_bot.news_feed import OpenSourceNewsProvider, format_news_context
 from smc_bot.notifier import TelegramNotifier
 from smc_bot.reporting import TradePerformanceTracker, build_period_report, format_report_text
-from smc_bot.strategy import SMCLiquidityStrategy
+from smc_bot.strategy import StrategyRouter
 from smc_bot.visualizer import render_chart_understanding
 
 
@@ -33,7 +34,7 @@ def setup_logging(verbose: bool) -> None:
 
 def cmd_analyze(args: argparse.Namespace) -> None:
     cfg = load_config(args.config, args.env)
-    strategy = SMCLiquidityStrategy(cfg)
+    strategy = StrategyRouter(cfg, strategy_mode=getattr(args, "strategy", None))
 
     if args.source in ("mt5", "mt5linux", "remote"):
         if args.source == "mt5":
@@ -119,12 +120,34 @@ def cmd_backtest(args: argparse.Namespace) -> None:
         m15_df = resample_ohlc(raw_df, "15min")
         h1_df = resample_ohlc(raw_df, "1h")
 
-    report = run_backtest(cfg, m5_df=ltf_df, h1_df=h1_df, m15_df=m15_df)
+    if getattr(args, "compare", False):
+        reports = compare_strategies(cfg, m5_df=ltf_df, h1_df=h1_df, m15_df=m15_df)
+        print("=" * 78)
+        print(f"STRATEGY COMPARISON: {cfg.symbol} ({len(ltf_df)} x {tf} bars)")
+        print("-" * 78)
+        print(f"{'Mode':<16} {'Trades':>7} {'Wins':>6} {'WinRate':>9} {'PF':>7} {'MaxDD':>8} {'NetPnL':>12}")
+        print("-" * 78)
+        for mode_name, rep in reports.items():
+            print(
+                f"{mode_name:<16} {rep.total_trades:>7d} {rep.wins:>6d} "
+                f"{rep.win_rate_pct:>8.2f}% {rep.profit_factor:>7.2f} "
+                f"{rep.max_drawdown_pct:>7.2f}% ${rep.net_pnl:>+10,.2f}"
+            )
+        print("=" * 78)
+        return
+
+    report = run_backtest(
+        cfg,
+        m5_df=ltf_df,
+        h1_df=h1_df,
+        m15_df=m15_df,
+        strategy_mode=getattr(args, "strategy", None),
+    )
     start_ts = ltf_df["time"].iloc[0] if not ltf_df.empty else "-"
     end_ts = ltf_df["time"].iloc[-1] if not ltf_df.empty else "-"
 
     print("=" * 64)
-    print(f"BACKTEST REPORT: {cfg.symbol} ({cfg.timeframes.htf_bias}/{cfg.timeframes.htf_structure} -> {tf})")
+    print(f"BACKTEST REPORT: {cfg.symbol} [{report.strategy_mode.upper()}] ({cfg.timeframes.htf_bias}/{cfg.timeframes.htf_structure} -> {tf})")
     print(f"Bars Loaded     : {len(ltf_df)} x {tf} ({start_ts} -> {end_ts})")
     print(f"Initial Balance : ${report.initial_balance:,.2f}")
     print(f"Final Balance   : ${report.final_balance:,.2f}")
@@ -135,6 +158,15 @@ def cmd_backtest(args: argparse.Namespace) -> None:
     print(f"Max Drawdown    : {report.max_drawdown_pct:.2f}%")
     print(f"Killzone Bars   : {report.bars_evaluated}")
     print("=" * 64)
+    if report.strategy_breakdown:
+        print("Breakdown by Strategy:")
+        for s_name, stats in report.strategy_breakdown.items():
+            print(
+                f"  {s_name:<15} | Trades={stats['trades']:3d} | W={stats['wins']:3d} "
+                f"| WinRate={stats['win_rate_pct']:5.1f}% | PF={stats['profit_factor']:4.2f} "
+                f"| PnL=${stats['net_pnl']:+,.2f}"
+            )
+        print("-" * 64)
     if report.decision_counts:
         print("Strategy Funnel / Top Decisions:")
         for reason, cnt in list(report.decision_counts.items())[:8]:
@@ -143,7 +175,7 @@ def cmd_backtest(args: argparse.Namespace) -> None:
 
     for idx, t in enumerate(report.trades[-50:], start=max(1, len(report.trades) - 49)):
         print(
-            f"#{idx:02d} {t.side.value:<4} {t.volume:.2f}lot | {t.open_time} -> {t.close_time} | "
+            f"#{idx:02d} [{t.strategy:<14}] {t.side.value:<4} {t.volume:.2f}lot | {t.open_time} -> {t.close_time} | "
             f"Entry={t.open_price:.2f} Exit={t.close_price:.2f} ({t.exit_reason}) | "
             f"PnL=${t.pnl:+.2f} ({t.rr_realized:+.2f}R) | {t.killzone}"
         )
@@ -226,7 +258,7 @@ def cmd_run(args: argparse.Namespace) -> None:
             f"Refusing to start {cfg.execution.mode.upper()} trading without --confirm-live flag. "
             "Verify your .env credentials/bridge settings and pass --confirm-live to execute orders."
         )
-    bot = TradingBot(cfg)
+    bot = TradingBot(cfg, strategy_mode=getattr(args, "strategy", None))
     bot.run_forever(save_chart_path=args.chart_out)
 
 
@@ -265,6 +297,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_an.add_argument("--days", type=int, default=5, help="Synthetic days if source=synthetic")
     p_an.add_argument("--chart-out", default="output/chart_analysis.png", help="Output PNG path")
     p_an.add_argument("--with-news", action="store_true", help="Include live open-source RSS & economic calendar check")
+    p_an.add_argument("--strategy", choices=["smc", "breakout", "trend_pullback", "all"], help="Override strategy.mode")
     p_an.set_defaults(func=cmd_analyze)
 
     p_news = sub.add_parser("news", help="Fetch live open-source Gold news RSS & USD economic calendar")
@@ -280,11 +313,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_bt.add_argument("--days", type=int, default=14, help="Synthetic days if source=synthetic")
     p_bt.add_argument("--bars", type=int, default=3000, help="Number of bars to backtest (last N bars)")
     p_bt.add_argument("--timeframe", choices=["M1", "M5", "M15", "M30", "H1"], help="Entry timeframe for backtest (default: config ltf_entry)")
+    p_bt.add_argument("--strategy", choices=["smc", "breakout", "trend_pullback", "all"], help="Override strategy.mode")
+    p_bt.add_argument("--compare", action="store_true", help="Compare smc, breakout, trend_pullback, and combined router side-by-side")
     p_bt.add_argument("--chart-out", default="output/backtest_setup.png", help="Output PNG path")
     p_bt.set_defaults(func=cmd_backtest)
 
     p_run = sub.add_parser("run", help="Run the live/paper/mt5linux/remote trading bot loop")
     p_run.add_argument("--mode", choices=["paper", "live", "mt5linux", "remote"], help="Override execution.mode")
+    p_run.add_argument("--strategy", choices=["smc", "breakout", "trend_pullback", "all"], help="Override strategy.mode")
     p_run.add_argument("--confirm-live", action="store_true", help="Required flag for live/remote order execution")
     p_run.add_argument("--chart-out", default="output/live_chart.png", help="Update PNG chart each candle")
     p_run.set_defaults(func=cmd_run)
